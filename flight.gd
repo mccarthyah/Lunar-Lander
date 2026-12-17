@@ -38,6 +38,7 @@ func part(parent, p, bottom, top, h, color, lit=true, sides=8):
 
 func _ready():
 	add_child(ship)
+	add_child(canyon)
 	add_child(cam)
 	add_child(hud)
 	hud.draw.connect(display)
@@ -113,8 +114,52 @@ func landscape():
 		part(self,p,0.13,0.13,0.55,INK)
 		part(self,p+Vector3.UP*0.33,0.1,0.1,0.15,ICE,false)
 
+var canyon = Node3D.new()
+var peaks: Array[Vector4] = [] # x, z, base radius, height
+var passes: Array[Vector2] = []
+var cleared = 0
+
+func build_canyon():
+	for child in canyon.get_children(): child.free()
+	peaks.clear()
+	passes.clear()
+	cleared = 0
+	var side = 1 if level%2 else -1
+	var gap = 4.8 - minf(level-1,4)*0.3
+	for z in [17,8]:
+		var center = side*(3.0+minf(level-1,4)*0.45)
+		passes.append(Vector2(center,z))
+		for sign_x in [-1,1]:
+			for i in 5:
+				var x = center+sign_x*(gap+3+i*4.3)
+				var h = 10+((i*7+z+level)%6)
+				peaks.append(Vector4(x,z,3,h))
+				for band in 4:
+					var tint = ['424467','63658b','505578','9296b5'][band]
+					part(canyon,Vector3(x,h*(band+0.5)/4,z),3-band*0.35,2.65-band*0.35,h/4.0,Color(tint),true,7)
+			var beacon = Vector3(center+sign_x*gap,0,z)
+			part(canyon,beacon+Vector3.UP*6,0.09,0.09,12,ICE,false)
+			for y in [1,6,11]: part(canyon,beacon+Vector3.UP*y,0.25,0.25,0.45,GOLD,false)
+		side *= -1
+
+func check_course(previous: Vector3):
+	var p = ship.position
+	for peak in peaks:
+		var radius = peak.z-1.4*maxf(p.y,0)/peak.w
+		if p.y<=peak.w and Vector2(p.x-peak.x,p.z-peak.y).length()<radius+1.45:
+			state='RIDGE IMPACT'
+			return
+	if cleared<passes.size():
+		var gate = passes[cleared]
+		if previous.z>=gate.y and p.z<gate.y:
+			if absf(p.x-gate.x)>4.8-minf(level-1,4)*0.3 or p.y>12:
+				state='MISSED PASS'
+			else: cleared+=1
+
 func reset():
-	ship.position = Vector3(-4 if level%2 else 4,9,5+min(level,5))
+	build_canyon()
+	ship.rotation=Vector3.ZERO
+	ship.position = Vector3(-4 if level%2 else 4,8,25)
 	drift = Vector2.ZERO
 	vertical = 0
 	fuel = 100
@@ -153,20 +198,27 @@ func _physics_process(dt):
 	if state=='FLIGHT':
 		if fuel<=0: axis=Vector2.ZERO
 		fuel=maxf(0,fuel-dt*(10*int(fire)+axis.length()*2))
-		drift=drift.move_toward(axis*4,dt*5)
+		drift=drift.move_toward(axis*5,dt*8)
 		vertical+=dt*(5*int(fire)-1.62)
+		var previous = ship.position
 		ship.position+=Vector3(drift.x,vertical,drift.y)*dt
 		ship.rotation=Vector3(drift.y*0.06,0,-drift.x*0.06)
+		check_course(previous)
+		if state!='FLIGHT':
+			plume.visible=false
+			return
 		if ship.position.y<=0:
 			ship.position.y=0
-			state='LANDED' if ship.position.length()<=2.6 and vertical>=-2.5 and drift.length()<=1.5 else 'CRASH'
-		elif ship.position.length()>22: state='OUT OF RANGE'
+			state='LANDED' if cleared==passes.size() and ship.position.length()<=2.6 and vertical>=-2.5 and drift.length()<=1.5 else 'CRASH'
+		elif absf(ship.position.x)>18 or ship.position.z>29 or ship.position.z< -15 or ship.position.y>17: state='OUT OF RANGE'
 	var p=ship.position
 	marker.position=Vector3(p.x,0.025,p.z)
 	plume.visible=fire and state=='FLIGHT'
 	plume.scale.y=randf_range(0.85,1.15)
-	cam.position=Vector3(p.x*0.62,p.y+4,p.z+15)
-	cam.rotation.x=-0.34-0.013*p.y
+	for rock in canyon.get_children():
+		rock.visible = rock.position.z < p.z+3.5
+	cam.position=Vector3(p.x,p.y+16,p.z+10)
+	cam.rotation.x=-0.83
 	hud.queue_redraw()
 
 func text(t,x,y,s,c=Color.WHITE):
@@ -194,10 +246,15 @@ func display():
 	text('THRUST',right.x,right.y+36,21,INK if plume.visible else GOLD)
 	var radar=Vector2(mid,left.y)
 	hud.draw_circle(radar,71,panel)
-	for r in [21,70]: hud.draw_arc(radar,r,0,TAU,64,ICE,2,true)
-	hud.draw_circle(radar+(offset*8).limit_length(65),6,GOLD)
-	text('PAD   %.1f m'%offset.length(),mid,screen.y-42,18)
+	var target = passes[cleared] if cleared<passes.size() else Vector2.ZERO
+	var delta = offset-target
+	for peak in peaks:
+		var loc = (Vector2(peak.x,peak.y)-target)*5
+		if loc.length()<70: hud.draw_circle(radar+loc,14,Color('a65367'))
+	for r in [13,70]: hud.draw_arc(radar,r,0,TAU,64,ICE,2,true)
+	hud.draw_circle(radar+(delta*5).limit_length(65),6,GOLD)
+	text(('PASS %d   '%(cleared+1) if cleared<2 else 'PAD   ')+'%.1f m'%delta.length(),mid,screen.y-42,18)
 	if state!='FLIGHT':
 		hud.draw_rect(Rect2(mid-236,92,472,78),panel)
-		text('Touch either control to begin' if state=='READY' else state,mid,124,23,ICE)
-		text('Land inside ring  •  Vertical ≤ 2.5  •  Drift ≤ 1.5' if state=='READY' else ('Tap for next approach' if state=='LANDED' else 'Tap to retry'),mid,153,17)
+		text('Fly between both pairs of cyan posts' if state=='READY' else state,mid,124,23,ICE)
+		text('Stay below 12 m  •  Land: vertical ≤ 2.5  •  Drift ≤ 1.5' if state=='READY' else ('Tap for next approach' if state=='LANDED' else 'Tap to retry'),mid,153,17)
