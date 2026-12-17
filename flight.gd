@@ -168,10 +168,26 @@ func reset():
 	burner = -1
 	stick = Vector2.ZERO
 
+const VIEWS = ['FOLLOW', 'OVERHEAD', 'CHASE']
+const CAMERA_OFFSETS = [Vector3(0,16,10), Vector3(0,22,1), Vector3(0,8,12)]
+var view_index = 0
+var camera_arm = CAMERA_OFFSETS[0]
+
+func camera_button() -> Rect2:
+	return Rect2(screen.x-220,96,196,64)
+
+func cycle_view():
+	view_index = (view_index+1)%VIEWS.size()
+
 func _input(e):
+	if e is InputEventKey and e.pressed and not e.echo and e.keycode==KEY_C:
+		cycle_view()
 	if e is InputEventKey and e.pressed and e.keycode==KEY_R: reset()
 	if e is InputEventScreenTouch:
 		if e.pressed:
+			if camera_button().has_point(e.position):
+				cycle_view()
+				return
 			if state not in ['READY','FLIGHT']:
 				if state=='LANDED': level+=1
 				reset()
@@ -217,8 +233,10 @@ func _physics_process(dt):
 	plume.scale.y=randf_range(0.85,1.15)
 	for rock in canyon.get_children():
 		rock.visible = rock.position.z < p.z+3.5
-	cam.position=Vector3(p.x,p.y+16,p.z+10)
-	cam.rotation.x=-0.83
+	var blend = 1.0-exp(-8.0*dt)
+	camera_arm = camera_arm.lerp(CAMERA_OFFSETS[view_index],blend)
+	cam.position = p+camera_arm
+	cam.look_at(p+Vector3.FORWARD*4.5,Vector3.UP)
 	hud.queue_redraw()
 
 func text(t,x,y,s,c=Color.WHITE):
@@ -244,6 +262,10 @@ func display():
 	if plume.visible: hud.draw_circle(right,86,GOLD)
 	text('↑',right.x,right.y,48,INK if plume.visible else GOLD)
 	text('THRUST',right.x,right.y+36,21,INK if plume.visible else GOLD)
+	var button = camera_button()
+	hud.draw_rect(button,panel)
+	hud.draw_rect(button,ICE,false,2)
+	text('CAM  /  '+VIEWS[view_index],button.get_center().x,button.get_center().y+7,19,ICE)
 	var radar=Vector2(mid,left.y)
 	hud.draw_circle(radar,71,panel)
 	var target = passes[cleared] if cleared<passes.size() else Vector2.ZERO
@@ -255,6 +277,6 @@ func display():
 	hud.draw_circle(radar+(delta*5).limit_length(65),6,GOLD)
 	text(('PASS %d   '%(cleared+1) if cleared<2 else 'PAD   ')+'%.1f m'%delta.length(),mid,screen.y-42,18)
 	if state!='FLIGHT':
-		hud.draw_rect(Rect2(mid-236,92,472,78),panel)
-		text('Fly between both pairs of cyan posts' if state=='READY' else state,mid,124,23,ICE)
-		text('Stay below 12 m  •  Land: vertical ≤ 2.5  •  Drift ≤ 1.5' if state=='READY' else ('Tap for next approach' if state=='LANDED' else 'Tap to retry'),mid,153,17)
+		hud.draw_rect(Rect2(mid-236,168,472,78),panel)
+		text('Fly between both pairs of cyan posts' if state=='READY' else state,mid,200,23,ICE)
+		text('Stay below 12 m  •  Land: vertical ≤ 2.5  •  Drift ≤ 1.5' if state=='READY' else ('Tap for next approach' if state=='LANDED' else 'Tap to retry'),mid,229,17)
