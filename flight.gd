@@ -211,24 +211,47 @@ var canyon = Node3D.new()
 var passes: Array[Vector2] = []
 var cleared = 0
 
+# Signed lateral offsets, from launch through each pass. Mirror and jitter each run.
+const COURSES = {
+	'Wide crossing': [-7, 8, -9],
+	'Switchbacks': [-6, 7, -8, 7],
+	'Double sweep': [-11, 1, 12, -7],
+	'Chicane': [-8, 6, -5, 7, -6],
+	'Rim traverse': [-12, 10, -4, -12],
+	'Serpentine': [-10, 2, 12, -7, 5]
+}
+var course = ''
+var gap = 0.0
+var burn_rate = 1.0
+
 func build_canyon():
 	if generated_level==level: return
 	generated_level=level
 	for child in canyon.get_children(): child.free()
 
 	passes.clear()
-	cleared = 0
-	var side = 1 if level%2 else -1
-	var gap = 4.8 - minf(level-1,4)*0.3
-	for z in [expedition.randf_range(16,18),expedition.randf_range(7,9)]:
-		var center = side*expedition.randf_range(1.5,4.5)
+	var choices = COURSES.keys()
+	choices.erase(course)
+	course = choices[expedition.randi_range(0,choices.size()-1)]
+	var layout = COURSES[course]
+	var side = 1 if expedition.randf()>0.5 else -1
+	gap = 3.6 - minf(level-1,5)*0.16
+	route = PackedVector2Array([Vector2(side*layout[0],25)])
+	for i in range(1,layout.size()):
+		var z = 25.0*(1.0-float(i)/layout.size())+expedition.randf_range(-0.65,0.65)
+		var center = side*layout[i]+expedition.randf_range(-0.9,0.9)
 		passes.append(Vector2(center,z))
+		route.append(Vector2(center,z))
 		for sign_x in [-1,1]:
 			var beacon = Vector3(center+sign_x*gap,0,z)
 			part(canyon,beacon+Vector3.UP*6,0.09,0.09,12,ICE,false)
 			for y in [1,6,11]: part(canyon,beacon+Vector3.UP*y,0.25,0.25,0.45,GOLD,false)
-		side *= -1
-	route = PackedVector2Array([Vector2(-4 if level%2 else 4,25),passes[0],passes[1],Vector2.ZERO])
+	route.append(Vector2.ZERO)
+	var length_m = 0.0
+	for i in range(1,route.size()):
+		length_m += route[i].distance_to(route[i-1])
+	# Longer slaloms need more hover time and braking at reversals.
+	burn_rate = 40.0/(length_m+passes.size()*4)
 	sculpt(expedition)
 
 func check_course(previous: Vector3):
@@ -241,14 +264,15 @@ func check_course(previous: Vector3):
 	if cleared<passes.size():
 		var gate = passes[cleared]
 		if previous.z>=gate.y and p.z<gate.y:
-			if absf(p.x-gate.x)>4.8-minf(level-1,4)*0.3 or p.y>12:
+			if absf(p.x-gate.x)>gap or p.y>12:
 				state='MISSED PASS'
 			else: cleared+=1
 
 func reset():
 	build_canyon()
 	ship.rotation=Vector3.ZERO
-	ship.position = Vector3(-4 if level%2 else 4,8,25)
+	cleared = 0
+	ship.position = Vector3(route[0].x,8,25)
 	drift = Vector2.ZERO
 	vertical = 0
 	fuel = 100
@@ -333,7 +357,7 @@ func _physics_process(dt):
 	if state=='READY' and (fire or pilot!=-1 or axis.length()>0): state='FLIGHT'
 	if state=='FLIGHT':
 		if fuel<=0: axis=Vector2.ZERO
-		fuel=maxf(0,fuel-dt*(10*int(fire)+axis.length()*2))
+		fuel=maxf(0,fuel-dt*burn_rate*(10*int(fire)+axis.length()*2))
 		drift=drift.move_toward(axis*5,dt*8)
 		vertical+=dt*(5*int(fire)-1.62)
 		var previous = ship.position
@@ -391,7 +415,7 @@ func display():
 	# Stopping distance under full thrust, with a short reaction margin.
 	if state=='FLIGHT':
 		var warning = ''
-		if cleared<2 and ship.position.y>11: warning='DESCEND BELOW 12 m'
+		if cleared<passes.size() and ship.position.y>11: warning='DESCEND BELOW 12 m'
 		if vertical< -2.5 and ship.position.y<(vertical*vertical-6.25)/6.76-vertical*0.55: warning='THRUST NOW'
 		if fuel<=0: warning='FUEL EMPTY'
 		if warning:
@@ -410,7 +434,7 @@ func display():
 	var dot_pos = (delta*5).limit_length(65)
 	hud.draw_line(radar+dot_pos,radar+(dot_pos+drift*5).limit_length(69),GOLD,3,true)
 	hud.draw_circle(radar+dot_pos,6,GOLD)
-	text(('PASS %d   '%(cleared+1) if cleared<2 else 'PAD   ')+'%.1f m'%delta.length(),mid,screen.y-42,18)
+	text(('PASS %d/%d   '%[cleared+1,passes.size()] if cleared<passes.size() else 'PAD   ')+'%.1f m'%delta.length(),mid,screen.y-42,18)
 	if state=='READY':
 		hud.draw_rect(PAUSE_BUTTON,panel)
 		hud.draw_rect(PAUSE_BUTTON,ICE,false,2)
@@ -421,7 +445,7 @@ func display():
 			hud.draw_rect(Rect2(mid-236,246,472,42),panel)
 			text(detail,mid,272,18,GOLD)
 		hud.draw_rect(Rect2(mid-236,168,472,78),panel)
-		text('Fly between both pairs of cyan posts' if state=='READY' else state,mid,200,23,ICE)
+		text('%s  •  %d passes'%[course,passes.size()] if state=='READY' else state,mid,200,23,ICE)
 		text('Stay below 12 m  •  Land: vertical ≤ 2.5  •  Drift ≤ 1.5' if state=='READY' else ('Tap for next approach' if state=='LANDED' else ('Tap to resume' if state=='PAUSED' else 'Tap to retry')),mid,229,17)
 
 var best = 0
@@ -457,7 +481,7 @@ func guide(p: Vector3):
 	dust.position=Vector3(p.x,0.12,p.z)
 	dust.emitting=plume.visible and p.y<3.5
 	var goal = passes[cleared] if cleared<passes.size() else Vector2.ZERO
-	var start = Vector2(-4 if level%2 else 4,25) if cleared==0 else passes[cleared-1]
+	var start = route[cleared]
 	for i in trail.size():
 		var point = start.lerp(goal,(i+1)/11.0)
 		trail[i].position=Vector3(point.x,0.11,point.y)
