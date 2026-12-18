@@ -7,7 +7,6 @@ var ship = Node3D.new()
 var cam = Camera3D.new()
 var hud = Node2D.new()
 var plume: MeshInstance3D
-var marker: MeshInstance3D
 var drift = Vector2.ZERO
 var stick = Vector2.ZERO
 var pilot = -1
@@ -67,7 +66,6 @@ func _ready():
 	part(ship,Vector3(-0.48,2.77,0),0.025,0.025,0.85,Color.WHITE)
 	part(ship,Vector3(-0.48,3.2,0),0.07,0.07,0.12,GOLD,false)
 	plume = part(ship,Vector3.DOWN*0.56,0,0.4,2,GOLD,false)
-	marker = part(self,Vector3.ZERO,1,1,0.02,INK,false,32)
 	reset()
 
 func regolith(cliff: bool) -> ShaderMaterial:
@@ -296,7 +294,6 @@ func _physics_process(dt):
 			touchdown()
 		elif absf(ship.position.x)>18 or ship.position.z>29 or ship.position.z< -15 or ship.position.y>17: state='OUT OF RANGE'
 	var p=ship.position
-	marker.position=Vector3(p.x,0.025,p.z)
 	plume.visible=fire and state=='FLIGHT'
 	guide(p)
 	plume.scale.y=randf_range(0.85,1.15)
