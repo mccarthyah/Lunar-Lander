@@ -46,6 +46,8 @@ func _ready():
 	add_child(sun)
 	sun.rotation_degrees = Vector3(-35,-50,0)
 	sun.light_energy = 1.65
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 56
 	var fill = DirectionalLight3D.new()
 	add_child(fill)
 	fill.rotation_degrees = Vector3(-60,125,0)
@@ -67,34 +69,84 @@ func _ready():
 	marker = part(self,Vector3.ZERO,1,1,0.02,INK,false,32)
 	reset()
 
+func regolith(cliff: bool) -> ShaderMaterial:
+	var surface = ShaderMaterial.new()
+	surface.shader = preload('res://lunar.gdshader')
+	surface.set_shader_parameter('rock_color',Color('9596aa') if cliff else Color('858799'))
+	surface.set_shader_parameter('cliff',float(cliff))
+	return surface
+
+# Break each ridge into angular spurs while following the collision taper.
+func outcrop(x: float, z: float, height: float):
+	var rng = RandomNumberGenerator.new()
+	rng.seed = hash(Vector2(x,z))
+	var st = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var previous = []
+	for band in 9:
+		var ring = []
+		for i in 14:
+			var angle = TAU*i/14
+			var t = clampf((band+rng.randf_range(-0.36,0.36))/8,0,1)
+			var r = (3-1.4*t)*rng.randf_range(0.88,1.07)
+			var y = -1.2 if band==0 else height*t
+			ring.append(Vector3(cos(angle)*r,y,sin(angle)*r))
+		for i in 14:
+			if band>0:
+				for v in [previous[i-1],previous[i],ring[i],ring[i],ring[i-1],previous[i-1]]:
+					st.add_vertex(v)
+			if band==8:
+				for v in [ring[i-1],ring[i],Vector3.UP*height]: st.add_vertex(v)
+		previous=ring
+	st.generate_normals()
+	var formation = MeshInstance3D.new()
+	formation.mesh = st.commit()
+	formation.material_override = regolith(true)
+	formation.position = Vector3(x,0,z)
+	canyon.add_child(formation)
+
 func landscape():
 	seed(48)
+	var noise = FastNoiseLite.new()
+	noise.frequency = 0.055
+	var craters = []
+	for i in 65:
+		var center = Vector2(randf_range(-30,30),randf_range(-24,36))
+		var radius = randf_range(1.1,4.2)
+		if center.length()>radius+5: craters.append(Vector3(center.x,center.y,radius))
 	var st = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var last = []
-	for z in range(-95,42,2):
+	for iz in range(-88,84):
 		var line = []
-		for x in range(-110,111,2):
-			var r = Vector2(x,z).length()
-			var y = -0.18 + randf_range(-0.16,0.12)
-			if r>23: y += randf()*minf(12,(r-23)*0.32)
-			line.append(Vector3(x+randf(),y,z+randf()))
+		for ix in range(-88,89):
+			var pos = Vector2(ix,iz)*0.5+Vector2(randf(),randf())*0.18
+			var outer = maxf(absf(pos.x)-19,absf(pos.y-9)-23)
+			var n = noise.get_noise_2dv(pos)
+			var y = -0.24 + n*0.13 + randf_range(-0.04,0.04)
+			y += smoothstep(0,19,outer)*(9+13*n)
+			for crater in craters:
+				var d = pos.distance_to(Vector2(crater.x,crater.y))/crater.z
+				if d<1.3:
+					y += crater.z*(0.085*exp(-52*pow(d-0.96,2))-0.23*(1-smoothstep(0.2,1,d)))
+			line.append(Vector3(pos.x,y,pos.y))
 			var i = line.size()-1
 			if last and i:
 				for j in [last[i-1],last[i],line[i],line[i],line[i-1],last[i-1]]: st.add_vertex(j)
+			if outer<0 and pos.length()>5 and randf()<0.009:
+				var s = randf_range(0.08,0.42)
+				part(self,line[i],s,s*0.42,s,Color('656678'),true,5).rotation.z = randf_range(-0.45,0.45)
 		last = line
 	st.generate_normals()
 	var ground = MeshInstance3D.new()
 	ground.mesh = st.commit()
-	var mat = StandardMaterial3D.new()
-	mat.albedo_color = Color('797ea4')
-	ground.material_override = mat
+	ground.material_override = regolith(false)
 	add_child(ground)
 	var stars = ImmediateMesh.new()
 	var sky = MeshInstance3D.new()
 	sky.mesh = stars
 	add_child(sky)
-	mat = StandardMaterial3D.new()
+	var mat = StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	stars.surface_begin(Mesh.PRIMITIVE_TRIANGLES,mat)
 	for i in 1500:
@@ -102,11 +154,6 @@ func landscape():
 		var s = randf_range(0.08,0.36)
 		for v in [Vector3.LEFT,Vector3.UP,Vector3.RIGHT]: stars.surface_add_vertex(p+v*s)
 	stars.surface_end()
-	for i in 110:
-		var p = Vector3(randf_range(-22,22),-0.2,randf_range(-21,15))
-		if p.length()>5:
-			var s = randf_range(0.12,0.72)
-			part(self,p,s,s*0.42,s*1.1,Color('555c81'),true,5).rotation.z = randf_range(-0.45,0.45)
 	for row in [[4.2,-0.14,INK],[3.9,-0.09,ICE],[3.73,-0.075,INK],[2.6,-0.06,ICE],[2.51,-0.045,Color('344662')]]:
 		part(self,Vector3.UP*row[1],row[0],row[0],0.09,row[2],false,48)
 	for i in 12:
@@ -134,9 +181,7 @@ func build_canyon():
 				var x = center+sign_x*(gap+3+i*4.3)
 				var h = 10+((i*7+z+level)%6)
 				peaks.append(Vector4(x,z,3,h))
-				for band in 4:
-					var tint = ['424467','63658b','505578','9296b5'][band]
-					part(canyon,Vector3(x,h*(band+0.5)/4,z),3-band*0.35,2.65-band*0.35,h/4.0,Color(tint),true,7)
+				outcrop(x,z,h)
 			var beacon = Vector3(center+sign_x*gap,0,z)
 			part(canyon,beacon+Vector3.UP*6,0.09,0.09,12,ICE,false)
 			for y in [1,6,11]: part(canyon,beacon+Vector3.UP*y,0.25,0.25,0.45,GOLD,false)
