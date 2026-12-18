@@ -75,34 +75,80 @@ func regolith(cliff: bool) -> ShaderMaterial:
 	surface.set_shader_parameter('cliff',float(cliff))
 	return surface
 
-# Break each ridge into angular spurs while following the collision taper.
-func outcrop(x: float, z: float, height: float):
-	var rng = RandomNumberGenerator.new()
-	rng.seed = hash(Vector2(x,z))
+const WIDTH = 105
+const ORIGIN = Vector2(-26,-10)
+var heights = PackedFloat32Array()
+var expedition = RandomNumberGenerator.new()
+var generated_level = 0
+var route: PackedVector2Array
+var radar_points = []
+
+func relief(p: Vector2, features: Array, noise: FastNoiseLite) -> float:
+	var distance = INF
+	for i in range(1,route.size()):
+		distance = minf(distance,p.distance_to(Geometry2D.get_closest_point_to_segment(p,route[i-1],route[i])))
+	var n = noise.get_noise_2dv(p)
+	var height = 0.0
+	for f in features:
+		var d = p.distance_to(f[0])/f[1]
+		if d>=1: continue
+		var shape = 0.0
+		match f[3]:
+			0: shape = pow(1-d*d,2) # mound
+			1: shape = 1-smoothstep(0,1,d) # hill
+			2: shape = (1-d)*(1+0.42*n) # mountain
+			3: shape = smoothstep(0.06,0.25,d)*0.48+0.52 if d<0.25 else (1-d)/0.75
+			4: shape = (1-smoothstep(0.64,1,d))*(0.87+0.24*n) # canyon rim
+		height = maxf(height,shape*f[2])
+	var clearance = 2.65-minf(level-1,5)*0.1
+	var cut = smoothstep(clearance,clearance+2.5,distance+0.32*n)
+	return -0.38+height*cut*smoothstep(4.5,6.5,p.length())
+
+func sculpt(rng: RandomNumberGenerator):
+	var features = []
+	var noise = FastNoiseLite.new()
+	noise.seed = rng.randi_range(1,9999999)
+	noise.frequency = 0.29
+	var shift = rng.randi_range(0,4)
+	for side in [-1,1]:
+		for i in 5:
+			var kind = (i+shift+side+5)%5
+			var center = Vector2(side*rng.randf_range(7,13),i*5.8+rng.randf_range(-1,1))
+			var radius = [4,7,8,6,9][kind]*rng.randf_range(0.85,1.14)
+			var altitude = [3,5,14,9,12][kind]*rng.randf_range(0.8,1.1)
+			features.append([center,radius,altitude,kind])
+	for gate in passes:
+		for side in [-1,1]:
+			features.append([gate+Vector2(side*6,0),5.5,rng.randf_range(5,10),[1,2,4][rng.randi_range(0,2)]])
 	var st = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var previous = []
-	for band in 9:
-		var ring = []
-		for i in 14:
-			var angle = TAU*i/14
-			var t = clampf((band+rng.randf_range(-0.36,0.36))/8,0,1)
-			var r = (3-1.4*t)*rng.randf_range(0.88,1.07)
-			var y = -1.2 if band==0 else height*t
-			ring.append(Vector3(cos(angle)*r,y,sin(angle)*r))
-		for i in 14:
-			if band>0:
-				for v in [previous[i-1],previous[i],ring[i],ring[i],ring[i-1],previous[i-1]]:
-					st.add_vertex(v)
-			if band==8:
-				for v in [ring[i-1],ring[i],Vector3.UP*height]: st.add_vertex(v)
-		previous=ring
-	st.generate_normals()
-	var formation = MeshInstance3D.new()
-	formation.mesh = st.commit()
-	formation.material_override = regolith(true)
-	formation.position = Vector3(x,0,z)
-	canyon.add_child(formation)
+	heights.clear()
+	radar_points.clear()
+	for z in WIDTH:
+		for x in WIDTH:
+			var p = ORIGIN+Vector2(x,z)*0.5
+			var h = relief(p,features,noise)
+			var idx = heights.size()
+			heights.append(h)
+			if x%4==0 and z%4==0 and h>1: radar_points.append(Vector3(p.x,p.y,h))
+			if idx>0 and x and z:
+				st.set_normal(Vector3(heights[idx-1]-h,0.5,heights[idx-WIDTH]-h).normalized())
+			else: st.set_normal(Vector3.UP)
+			st.add_vertex(Vector3(p.x,h,p.y))
+			if x and z:
+				for j in [idx-WIDTH-1,idx-WIDTH,idx,idx,idx-1,idx-WIDTH-1]: st.add_index(j)
+	var terrain = MeshInstance3D.new()
+	terrain.mesh = st.commit()
+	terrain.material_override = regolith(true)
+	canyon.add_child(terrain)
+
+# Interpolate the same two triangles used by the surface mesh.
+func elevation(p: Vector2) -> float:
+	var grid = (p-ORIGIN)*2
+	if grid.x<0 or grid.y<0 or grid.x>=WIDTH-1 or grid.y>=WIDTH-1: return -1
+	var i = int(grid.y)*WIDTH+int(grid.x)
+	var f = grid-grid.floor()
+	return heights[i]*(1-maxf(f.x,f.y))+heights[i+1]*maxf(0,f.x-f.y)+heights[i+WIDTH]*maxf(0,f.y-f.x)+heights[i+WIDTH+1]*minf(f.x,f.y)
 
 func landscape():
 	seed(48)
@@ -161,36 +207,35 @@ func landscape():
 		part(self,p+Vector3.UP*0.33,0.1,0.1,0.15,ICE,false)
 
 var canyon = Node3D.new()
-var peaks: Array[Vector4] = [] # x, z, base radius, height
+
 var passes: Array[Vector2] = []
 var cleared = 0
 
 func build_canyon():
+	if generated_level==level: return
+	generated_level=level
 	for child in canyon.get_children(): child.free()
-	peaks.clear()
+
 	passes.clear()
 	cleared = 0
 	var side = 1 if level%2 else -1
 	var gap = 4.8 - minf(level-1,4)*0.3
-	for z in [17,8]:
-		var center = side*(3.0+minf(level-1,4)*0.45)
+	for z in [expedition.randf_range(16,18),expedition.randf_range(7,9)]:
+		var center = side*expedition.randf_range(1.5,4.5)
 		passes.append(Vector2(center,z))
 		for sign_x in [-1,1]:
-			for i in 5:
-				var x = center+sign_x*(gap+3+i*4.3)
-				var h = 10+((i*7+z+level)%6)
-				peaks.append(Vector4(x,z,3,h))
-				outcrop(x,z,h)
 			var beacon = Vector3(center+sign_x*gap,0,z)
 			part(canyon,beacon+Vector3.UP*6,0.09,0.09,12,ICE,false)
 			for y in [1,6,11]: part(canyon,beacon+Vector3.UP*y,0.25,0.25,0.45,GOLD,false)
 		side *= -1
+	route = PackedVector2Array([Vector2(-4 if level%2 else 4,25),passes[0],passes[1],Vector2.ZERO])
+	sculpt(expedition)
 
 func check_course(previous: Vector3):
 	var p = ship.position
-	for peak in peaks:
-		var radius = peak.z-1.4*maxf(p.y,0)/peak.w
-		if p.y<=peak.w and Vector2(p.x-peak.x,p.z-peak.y).length()<radius+1.45:
+	for foot in [Vector2.ZERO,Vector2(1.1,1.1),Vector2(-1.1,1.1),Vector2(1.1,-1.1),Vector2(-1.1,-1.1)]:
+		var ground = elevation(Vector2(p.x,p.z)+foot)
+		if ground>0 and p.y<=ground:
 			state='RIDGE IMPACT'
 			return
 	if cleared<passes.size():
@@ -237,7 +282,13 @@ func toggle_pause():
 func _notification(what):
 	if what==NOTIFICATION_APPLICATION_FOCUS_OUT and state=='FLIGHT': toggle_pause()
 
+func reroll():
+	generated_level=0
+	reset()
+
 func _input(e):
+	if state=='READY' and e is InputEventKey and e.pressed and not e.echo and e.keycode==KEY_N:
+		reroll()
 	if e is InputEventKey and e.pressed and not e.echo and e.keycode==KEY_P:
 		toggle_pause()
 	if e is InputEventKey and e.pressed and not e.echo and e.keycode==KEY_C:
@@ -248,6 +299,9 @@ func _input(e):
 	if e is InputEventKey and e.pressed and e.keycode==KEY_R: reset()
 	if e is InputEventScreenTouch:
 		if e.pressed:
+			if state=='READY' and PAUSE_BUTTON.has_point(e.position):
+				reroll()
+				return
 			if camera_button().has_point(e.position):
 				cycle_view()
 				return
@@ -349,9 +403,9 @@ func display():
 	hud.draw_circle(radar,71,panel)
 	var target = passes[cleared] if cleared<passes.size() else Vector2.ZERO
 	var delta = offset-target
-	for peak in peaks:
-		var loc = (Vector2(peak.x,peak.y)-target)*5
-		if loc.length()<70: hud.draw_circle(radar+loc,14,Color('a65367'))
+	for point in radar_points:
+		var loc = (Vector2(point.x,point.y)-target)*5
+		if loc.length()<65: hud.draw_circle(radar+loc,5,Color('a65367') if point.z>=ship.position.y else Color('495376'))
 	for r in [13,70]: hud.draw_arc(radar,r,0,TAU,64,ICE,2,true)
 	var dot_pos = (delta*5).limit_length(65)
 	hud.draw_line(radar+dot_pos,radar+(dot_pos+drift*5).limit_length(69),GOLD,3,true)
@@ -359,7 +413,8 @@ func display():
 	text(('PASS %d   '%(cleared+1) if cleared<2 else 'PAD   ')+'%.1f m'%delta.length(),mid,screen.y-42,18)
 	if state=='READY':
 		hud.draw_rect(PAUSE_BUTTON,panel)
-		text('BEST  %04d'%best,102,135,19,GOLD)
+		hud.draw_rect(PAUSE_BUTTON,ICE,false,2)
+		text('NEW MAP',102,135,19,ICE)
 	if state!='FLIGHT':
 		var detail = {'LANDED':'%d / 1000   •   BEST %d'%[score,best],'CRASH':advice,'RIDGE IMPACT':'Follow the moving lights through the gap','MISSED PASS':'Cross between posts below 12 m','OUT OF RANGE':'Stay near the marked flight path'}.get(state,'')
 		if detail:
