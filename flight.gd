@@ -54,6 +54,7 @@ func _ready():
 	fill.light_color = Color('adbfff')
 	fill.light_energy = 0.72
 	landscape()
+	setup_effects()
 	for row in [[0.65,0.48,0.27,0.52,INK],[1.05,1.04,1.04,0.46,GOLD],[1.36,1.09,1.09,0.16,INK],[1.72,1,0.86,0.62,Color.WHITE],[2.17,0.87,0.76,0.34,INK],[2.4,0.78,0.53,0.16,Color.WHITE],[2.55,0.32,0.32,0.15,GOLD]]:
 		part(ship,Vector3.UP*row[0],row[1],row[2],row[3],row[4])
 	for i in 4:
@@ -243,6 +244,9 @@ func _input(e):
 		toggle_pause()
 	if e is InputEventKey and e.pressed and not e.echo and e.keycode==KEY_C:
 		cycle_view()
+	if e is InputEventKey and e.pressed and not e.echo and e.keycode==KEY_ENTER and state=='LANDED':
+		level+=1
+		reset()
 	if e is InputEventKey and e.pressed and e.keycode==KEY_R: reset()
 	if e is InputEventScreenTouch:
 		if e.pressed:
@@ -289,11 +293,12 @@ func _physics_process(dt):
 			return
 		if ship.position.y<=0:
 			ship.position.y=0
-			state='LANDED' if cleared==passes.size() and ship.position.length()<=2.6 and vertical>=-2.5 and drift.length()<=1.5 else 'CRASH'
+			touchdown()
 		elif absf(ship.position.x)>18 or ship.position.z>29 or ship.position.z< -15 or ship.position.y>17: state='OUT OF RANGE'
 	var p=ship.position
 	marker.position=Vector3(p.x,0.025,p.z)
 	plume.visible=fire and state=='FLIGHT'
+	guide(p)
 	plume.scale.y=randf_range(0.85,1.15)
 	for rock in canyon.get_children():
 		rock.visible = rock.position.z < p.z+3.5
@@ -357,7 +362,69 @@ func display():
 	hud.draw_line(radar+dot_pos,radar+(dot_pos+drift*5).limit_length(69),GOLD,3,true)
 	hud.draw_circle(radar+dot_pos,6,GOLD)
 	text(('PASS %d   '%(cleared+1) if cleared<2 else 'PAD   ')+'%.1f m'%delta.length(),mid,screen.y-42,18)
+	if state=='READY':
+		hud.draw_rect(PAUSE_BUTTON,panel)
+		text('BEST  %04d'%best,102,135,19,GOLD)
 	if state!='FLIGHT':
+		var detail = {'LANDED':'%d / 1000   •   BEST %d'%[score,best],'CRASH':advice,'RIDGE IMPACT':'Follow the moving lights through the gap','MISSED PASS':'Cross between posts below 12 m','OUT OF RANGE':'Stay near the marked flight path'}.get(state,'')
+		if detail:
+			hud.draw_rect(Rect2(mid-236,246,472,42),panel)
+			text(detail,mid,272,18,GOLD)
 		hud.draw_rect(Rect2(mid-236,168,472,78),panel)
 		text('Fly between both pairs of cyan posts' if state=='READY' else state,mid,200,23,ICE)
 		text('Stay below 12 m  •  Land: vertical ≤ 2.5  •  Drift ≤ 1.5' if state=='READY' else ('Tap for next approach' if state=='LANDED' else ('Tap to resume' if state=='PAUSED' else 'Tap to retry')),mid,229,17)
+
+var best = 0
+var score = 0
+var advice = ''
+var trail = []
+var dust = CPUParticles3D.new()
+
+func setup_effects():
+	var records = ConfigFile.new()
+	if records.load('user://records.cfg')==OK:
+		best = records.get_value('flight','best',0)
+	add_child(dust)
+	dust.emitting=false
+	dust.amount=72
+	dust.lifetime=0.65
+	dust.local_coords=false
+	dust.direction=Vector3.UP
+	dust.spread=85
+	dust.initial_velocity_min=2
+	dust.initial_velocity_max=5
+	dust.gravity=Vector3.DOWN*4
+	dust.scale_amount_min=0.03
+	dust.scale_amount_max=0.13
+	dust.mesh=BoxMesh.new()
+	var mat=StandardMaterial3D.new()
+	mat.albedo_color=Color('bab6ad')
+	dust.material_override=mat
+	for i in 10:
+		trail.append(part(self,Vector3.ZERO,0.105,0.105,0.08,ICE,false))
+
+func guide(p: Vector3):
+	dust.position=Vector3(p.x,0.12,p.z)
+	dust.emitting=plume.visible and p.y<3.5
+	var goal = passes[cleared] if cleared<passes.size() else Vector2.ZERO
+	var start = Vector2(-4 if level%2 else 4,25) if cleared==0 else passes[cleared-1]
+	for i in trail.size():
+		var point = start.lerp(goal,(i+1)/11.0)
+		trail[i].position=Vector3(point.x,0.11,point.y)
+		trail[i].visible=point.y<p.z and point.length()>4.3 and state in ['READY','FLIGHT']
+		trail[i].scale=Vector3.ONE*(1.1+0.45*cos(Time.get_ticks_msec()*0.006-i*0.8))
+
+func touchdown():
+	state='CRASH'
+	var miss=ship.position.length()
+	if cleared<passes.size() or miss>2.6: advice='Touch down inside the inner ring'
+	elif vertical< -2.5: advice='Brake earlier • descent limit 2.5 m/s'
+	elif drift.length()>1.5: advice='Release steering before touchdown'
+	else:
+		state='LANDED'
+		score=roundi(400*(1-miss/2.6)+250*(1-absf(vertical)/2.5)+150*(1-drift.length()/1.5)+2*fuel)
+		if score>best:
+			best=score
+			var records=ConfigFile.new()
+			records.set_value('flight','best',best)
+			records.save('user://records.cfg')
