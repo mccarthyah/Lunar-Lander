@@ -2,7 +2,7 @@ name: Publish Selene
 on:
   push:
     branches: [arena/682dabba-lunar-lander, main]
-    paths: [.github/pages/selene.zip, .github/pages/launcher.html, .github/workflows/pages.yml]
+    paths: [".github/pages/**", .github/workflows/pages.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,6 +23,7 @@ jobs:
           unzip .github/pages/selene.zip -d "site/$GITHUB_SHA"
           for ext in html js wasm pck; do test -s "site/$GITHUB_SHA/index.$ext"; done
           cp .github/pages/launcher.html site/index.html
+          cp -r .github/pages/icons site/
           echo "$GITHUB_SHA" > site/release.txt
       - uses: actions/upload-pages-artifact@v3
         with:
