@@ -297,8 +297,6 @@ func _physics_process(dt):
 	plume.visible=fire and state=='FLIGHT'
 	guide(p)
 	plume.scale.y=randf_range(0.85,1.15)
-	for rock in canyon.get_children():
-		rock.visible = rock.position.z < p.z+3.5
 	var blend = 1.0-exp(-8.0*dt)
 	camera_arm = camera_arm.lerp(CAMERA_OFFSETS[view_index],blend)
 	cam.position = p+camera_arm
