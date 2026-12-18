@@ -2,7 +2,7 @@ name: Publish Selene
 on:
   push:
     branches: [arena/682dabba-lunar-lander, main]
-    paths: [.github/pages/selene.zip, .github/workflows/pages.yml]
+    paths: [.github/pages/selene.zip, .github/pages/launcher.html, .github/workflows/pages.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,7 +17,13 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - run: unzip .github/pages/selene.zip -d site
+      - name: Isolate all engine assets by release
+        run: |
+          mkdir -p "site/$GITHUB_SHA"
+          unzip .github/pages/selene.zip -d "site/$GITHUB_SHA"
+          for ext in html js wasm pck; do test -s "site/$GITHUB_SHA/index.$ext"; done
+          cp .github/pages/launcher.html site/index.html
+          echo "$GITHUB_SHA" > site/release.txt
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

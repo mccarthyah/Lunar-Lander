@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Selene // Lunar Lander</title>
+<style>
+body { margin:0; background:#070f25; color:#60fff0; font:16px monospace; display:grid; place-items:center; height:100dvh }
+iframe { position:fixed; inset:0; width:100%; height:100%; border:none }
+a { color:white }
+</style>
+<main>SELENE / Checking flight build…</main>
+<script>
+async function launch() {
+  const status = document.querySelector('main');
+  try {
+    const response = await fetch(`release.txt?t=${Date.now()}`, {cache:'no-store'});
+    const version = (await response.text()).trim();
+    if (!response.ok || !/^[0-9a-f]{40}$/.test(version)) throw Error('Invalid release');
+    const frame = document.createElement('iframe');
+    frame.title = 'Selene lunar lander';
+    frame.allow = 'autoplay; fullscreen; gamepad';
+    frame.src = `./${version}/index.html`;
+    frame.onload = () => { status.remove(); frame.focus(); };
+    document.body.append(frame);
+  } catch {
+    status.innerHTML = 'Unable to load flight build. <a href="./">Retry</a>';
+  }
+}
+launch();
+</script>

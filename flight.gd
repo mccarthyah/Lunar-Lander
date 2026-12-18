@@ -224,7 +224,23 @@ func camera_button() -> Rect2:
 func cycle_view():
 	view_index = (view_index+1)%VIEWS.size()
 
+const PAUSE_BUTTON = Rect2(24,96,156,64)
+
+func toggle_pause():
+	if state=='FLIGHT':
+		state='PAUSED'
+		pilot=-1
+		burner=-1
+		stick=Vector2.ZERO
+	elif state=='PAUSED':
+		state='FLIGHT'
+
+func _notification(what):
+	if what==NOTIFICATION_APPLICATION_FOCUS_OUT and state=='FLIGHT': toggle_pause()
+
 func _input(e):
+	if e is InputEventKey and e.pressed and not e.echo and e.keycode==KEY_P:
+		toggle_pause()
 	if e is InputEventKey and e.pressed and not e.echo and e.keycode==KEY_C:
 		cycle_view()
 	if e is InputEventKey and e.pressed and e.keycode==KEY_R: reset()
@@ -232,6 +248,9 @@ func _input(e):
 		if e.pressed:
 			if camera_button().has_point(e.position):
 				cycle_view()
+				return
+			if state=='PAUSED' or (state=='FLIGHT' and PAUSE_BUTTON.has_point(e.position)):
+				toggle_pause()
 				return
 			if state not in ['READY','FLIGHT']:
 				if state=='LANDED': level+=1
@@ -311,6 +330,21 @@ func display():
 	hud.draw_rect(button,panel)
 	hud.draw_rect(button,ICE,false,2)
 	text('CAM  /  '+VIEWS[view_index],button.get_center().x,button.get_center().y+7,19,ICE)
+	if state in ['FLIGHT','PAUSED']:
+		hud.draw_rect(PAUSE_BUTTON,panel)
+		hud.draw_rect(PAUSE_BUTTON,ICE,false,2)
+		text('PAUSE' if state=='FLIGHT' else 'RESUME',102,135,19,ICE)
+	# Stopping distance under full thrust, with a short reaction margin.
+	if state=='FLIGHT':
+		var warning = ''
+		if cleared<2 and ship.position.y>11: warning='DESCEND BELOW 12 m'
+		if vertical< -2.5 and ship.position.y<(vertical*vertical-6.25)/6.76-vertical*0.55: warning='THRUST NOW'
+		if fuel<=0: warning='FUEL EMPTY'
+		if warning:
+			hud.draw_rect(Rect2(mid-160,102,320,50),panel)
+			text(warning,mid,135,21,GOLD)
+	for i in 20:
+		hud.draw_rect(Rect2(screen.x-174+i*7.5,83,6,6), (ICE if fuel>25 else GOLD) if i*5<fuel else INK)
 	var radar=Vector2(mid,left.y)
 	hud.draw_circle(radar,71,panel)
 	var target = passes[cleared] if cleared<passes.size() else Vector2.ZERO
@@ -319,9 +353,11 @@ func display():
 		var loc = (Vector2(peak.x,peak.y)-target)*5
 		if loc.length()<70: hud.draw_circle(radar+loc,14,Color('a65367'))
 	for r in [13,70]: hud.draw_arc(radar,r,0,TAU,64,ICE,2,true)
-	hud.draw_circle(radar+(delta*5).limit_length(65),6,GOLD)
+	var dot_pos = (delta*5).limit_length(65)
+	hud.draw_line(radar+dot_pos,radar+(dot_pos+drift*5).limit_length(69),GOLD,3,true)
+	hud.draw_circle(radar+dot_pos,6,GOLD)
 	text(('PASS %d   '%(cleared+1) if cleared<2 else 'PAD   ')+'%.1f m'%delta.length(),mid,screen.y-42,18)
 	if state!='FLIGHT':
 		hud.draw_rect(Rect2(mid-236,168,472,78),panel)
 		text('Fly between both pairs of cyan posts' if state=='READY' else state,mid,200,23,ICE)
-		text('Stay below 12 m  •  Land: vertical ≤ 2.5  •  Drift ≤ 1.5' if state=='READY' else ('Tap for next approach' if state=='LANDED' else 'Tap to retry'),mid,229,17)
+		text('Stay below 12 m  •  Land: vertical ≤ 2.5  •  Drift ≤ 1.5' if state=='READY' else ('Tap for next approach' if state=='LANDED' else ('Tap to resume' if state=='PAUSED' else 'Tap to retry')),mid,229,17)
